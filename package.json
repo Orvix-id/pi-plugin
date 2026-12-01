@@ -1,7 +1,7 @@
 {
   "name": "@orvix-id/pi",
-  "version": "0.1.1",
-  "description": "Pi extension for the Orvix Coding Plan",
+  "version": "0.2.0",
+  "description": "Pi extension for Orvix: Coding Plan (/coding/v1) and Orvix Credits (/v1)",
   "type": "module",
   "license": "MIT",
   "keywords": [

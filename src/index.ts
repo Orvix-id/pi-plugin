@@ -1,16 +1,16 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import {
-  API_KEY_ENV,
-  BASE_URL_ENV,
   CLIENT_HEADER,
   CLIENT_NAME,
   CLIENT_VERSION_HEADER,
-  DEFAULT_BASE_URL,
+  GENERAL_PROVIDER_ID,
+  MODEL_PREFIX,
   PLUGIN_VERSION,
   PROVIDER_ID,
-  PROVIDER_NAME,
+  ROUTES,
+  fallbackModelIDs,
 } from "./constants.ts";
-import { FALLBACK_MODELS, fetchModelIDs, toModelConfig } from "./models.ts";
+import { fallbackModels, fetchModelIDs, localID, toModelConfig } from "./models.ts";
 
 /**
  * Adds `session_id` to a chat payload so `/coding/v1` keeps route affinity and
@@ -24,35 +24,60 @@ export function withSessionID(payload: unknown, sessionID: string | undefined): 
   return { ...record, session_id: sessionID };
 }
 
-export default function orvixCoding(pi: ExtensionAPI) {
-  const baseUrl = process.env[BASE_URL_ENV] || DEFAULT_BASE_URL;
+/**
+ * Restores `orvix/` on a managed model sent to `/v1`, where the prefix selects
+ * Orvix Credits. Ids the catalogue listed without it (BYOK) pass unchanged.
+ */
+export function withManagedPrefix(payload: unknown, managed: ReadonlySet<string>): unknown {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  const record = payload as Record<string, unknown>;
+  if (typeof record.model !== "string" || !managed.has(record.model)) return undefined;
+  return { ...record, model: `${MODEL_PREFIX}${record.model}` };
+}
 
-  pi.registerProvider(PROVIDER_ID, {
-    name: PROVIDER_NAME,
-    baseUrl,
-    apiKey: `$${API_KEY_ENV}`,
-    api: "openai-completions",
-    headers: {
-      [CLIENT_HEADER]: CLIENT_NAME,
-      [CLIENT_VERSION_HEADER]: PLUGIN_VERSION,
-    },
-    models: FALLBACK_MODELS,
-    async refreshModels(context) {
-      if (!context.allowNetwork) return FALLBACK_MODELS;
-      const key = context.credential?.type === "api_key" ? context.credential.key : undefined;
-      const apiKey = key || process.env[API_KEY_ENV];
-      if (!apiKey) return FALLBACK_MODELS;
-      try {
-        const ids = await fetchModelIDs(baseUrl, apiKey, context.signal);
-        return ids.length > 0 ? ids.map(toModelConfig) : FALLBACK_MODELS;
-      } catch {
-        return FALLBACK_MODELS;
-      }
-    },
-  });
+export default function orvix(pi: ExtensionAPI) {
+  const managed = new Set(fallbackModelIDs(GENERAL_PROVIDER_ID));
+
+  for (const route of ROUTES) {
+    const baseUrl = process.env[route.baseUrlEnv] || route.baseUrl;
+    const fallback = fallbackModels(route.id);
+
+    pi.registerProvider(route.id, {
+      name: route.name,
+      baseUrl,
+      apiKey: `$${route.apiKeyEnv}`,
+      api: "openai-completions",
+      headers: {
+        [CLIENT_HEADER]: CLIENT_NAME,
+        [CLIENT_VERSION_HEADER]: PLUGIN_VERSION,
+      },
+      models: fallback,
+      async refreshModels(context): Promise<ProviderModelConfig[]> {
+        if (!context.allowNetwork) return fallback;
+        const key = context.credential?.type === "api_key" ? context.credential.key : undefined;
+        const apiKey = key || process.env[route.apiKeyEnv];
+        if (!apiKey) return fallback;
+        try {
+          const ids = await fetchModelIDs(baseUrl, apiKey, context.signal);
+          if (ids.length === 0) return fallback;
+          if (route.id === GENERAL_PROVIDER_ID) {
+            managed.clear();
+            for (const id of ids) if (id.startsWith(MODEL_PREFIX)) managed.add(localID(id));
+          }
+          return ids.map(toModelConfig);
+        } catch {
+          return fallback;
+        }
+      },
+    });
+  }
 
   pi.on("before_provider_request", (event, ctx) => {
-    if (ctx.model?.provider !== PROVIDER_ID) return;
-    return withSessionID(event.payload, ctx.sessionManager.getSessionId());
+    if (ctx.model?.provider === PROVIDER_ID) {
+      return withSessionID(event.payload, ctx.sessionManager.getSessionId());
+    }
+    if (ctx.model?.provider === GENERAL_PROVIDER_ID) {
+      return withManagedPrefix(event.payload, managed);
+    }
   });
 }
