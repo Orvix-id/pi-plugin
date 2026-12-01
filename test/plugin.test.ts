@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { KNOWN_MODELS } from "../src/constants.ts";
-import orvixCoding, { withSessionID } from "../src/index.ts";
+import { CODING_MODELS, KNOWN_MODELS } from "../src/constants.ts";
+import orvix, { withSessionID } from "../src/index.ts";
 import { fetchModelIDs, localID, thinkingLevelMap, toModelConfig } from "../src/models.ts";
 
 test("withSessionID adds the session and respects an existing one", () => {
@@ -29,19 +29,51 @@ test("fetchModelIDs reads the OpenAI list shape", async () => {
   expect(await fetchModelIDs("https://x/coding/v1", "k", undefined, fake)).toEqual(["orvix/glm-5.2"]);
 });
 
-test("extension registers the provider and only touches its own requests", async () => {
-  let provider: any;
+test("fetchModelIDs drops non-chat models from the /v1 catalogue", async () => {
+  const fake = (async () =>
+    Response.json({ data: [{ id: "orvix/glm-5.2" }, { id: "orvix/flux-2-pro" }, { id: "text-embedding-3" }] })) as unknown as typeof fetch;
+  expect(await fetchModelIDs("https://x/v1", "k", undefined, fake)).toEqual(["orvix/glm-5.2"]);
+});
+
+test("extension registers both providers and only touches its own requests", async () => {
+  const providers: Record<string, any> = {};
   const handlers: Record<string, Function> = {};
-  orvixCoding({
-    registerProvider: (name: string, config: any) => (provider = { name, config }),
+  orvix({
+    registerProvider: (name: string, config: any) => (providers[name] = config),
     on: (event: string, fn: Function) => (handlers[event] = fn),
   } as any);
-  expect(provider.name).toBe("orvix-coding");
-  expect(provider.config.api).toBe("openai-completions");
-  expect(provider.config.models.length).toBe(Object.keys(KNOWN_MODELS).length);
+  expect(Object.keys(providers)).toEqual(["orvix-coding", "orvix"]);
+  expect(providers["orvix-coding"].baseUrl).toBe("https://api.orvix.id/coding/v1");
+  expect(providers["orvix-coding"].apiKey).toBe("$ORVIX_CODING_API_KEY");
+  expect(providers["orvix-coding"].models.length).toBe(Object.keys(CODING_MODELS).length);
+  expect(providers.orvix.baseUrl).toBe("https://api.orvix.id/v1");
+  expect(providers.orvix.apiKey).toBe("$ORVIX_API_KEY");
+  expect(providers.orvix.models.length).toBe(Object.keys(KNOWN_MODELS).length);
 
   const hook = handlers.before_provider_request!;
   const ctx = (providerID: string) => ({ model: { provider: providerID }, sessionManager: { getSessionId: () => "s1" } });
   expect(hook({ payload: { a: 1 } }, ctx("orvix-coding"))).toEqual({ a: 1, session_id: "s1" });
+  expect(hook({ payload: { model: "glm-5.2" } }, ctx("orvix"))).toEqual({ model: "orvix/glm-5.2" });
+  expect(hook({ payload: { model: "my-byok-model" } }, ctx("orvix"))).toBeUndefined();
   expect(hook({ payload: { a: 1 } }, ctx("openai"))).toBeUndefined();
+});
+
+test("a live /v1 catalogue decides which ids get the orvix/ prefix", async () => {
+  const providers: Record<string, any> = {};
+  const handlers: Record<string, Function> = {};
+  orvix({
+    registerProvider: (name: string, config: any) => (providers[name] = config),
+    on: (event: string, fn: Function) => (handlers[event] = fn),
+  } as any);
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ data: [{ id: "orvix/new-model" }, { id: "glm-5.2" }] })) as any;
+  try {
+    const models = await providers.orvix.refreshModels({ allowNetwork: true, credential: { type: "api_key", key: "k" } });
+    expect(models.map((m: any) => m.id)).toEqual(["new-model", "glm-5.2"]);
+  } finally {
+    globalThis.fetch = real;
+  }
+  const ctx = { model: { provider: "orvix" }, sessionManager: { getSessionId: () => "s1" } };
+  expect(handlers.before_provider_request!({ payload: { model: "new-model" } }, ctx)).toEqual({ model: "orvix/new-model" });
+  expect(handlers.before_provider_request!({ payload: { model: "glm-5.2" } }, ctx)).toBeUndefined();
 });
