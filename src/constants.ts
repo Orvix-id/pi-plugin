@@ -36,11 +36,21 @@ export const ROUTES: readonly Route[] = [
   },
 ];
 
+/** Coding also accepts the general key, as the OpenCode plugin does; one key can carry both scopes. */
+export function credentialEnvNames(route: Route): string[] {
+  return route.id === PROVIDER_ID ? [route.apiKeyEnv, "ORVIX_API_KEY"] : [route.apiKeyEnv];
+}
+
+/** The first credential variable that is set, else the route's own (so the error names it). */
+export function credentialEnv(route: Route): string {
+  return credentialEnvNames(route).find((name) => process.env[name]) ?? route.apiKeyEnv;
+}
+
 /** Observability-only headers. Orvix records the client name and version and uses them for nothing else. */
 export const CLIENT_HEADER = "x-orvix-coding-client";
 export const CLIENT_VERSION_HEADER = "x-orvix-coding-client-version";
 export const CLIENT_NAME = "pi";
-export const PLUGIN_VERSION = "0.2.0";
+export const PLUGIN_VERSION = "0.2.1";
 
 export const MODEL_PREFIX = "orvix/";
 

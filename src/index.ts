@@ -8,6 +8,8 @@ import {
   PLUGIN_VERSION,
   PROVIDER_ID,
   ROUTES,
+  credentialEnv,
+  credentialEnvNames,
   fallbackModelIDs,
 } from "./constants.ts";
 import { fallbackModels, fetchModelIDs, localID, toModelConfig } from "./models.ts";
@@ -45,7 +47,7 @@ export default function orvix(pi: ExtensionAPI) {
     pi.registerProvider(route.id, {
       name: route.name,
       baseUrl,
-      apiKey: `$${route.apiKeyEnv}`,
+      apiKey: `$${credentialEnv(route)}`,
       api: "openai-completions",
       headers: {
         [CLIENT_HEADER]: CLIENT_NAME,
@@ -55,7 +57,7 @@ export default function orvix(pi: ExtensionAPI) {
       async refreshModels(context): Promise<ProviderModelConfig[]> {
         if (!context.allowNetwork) return fallback;
         const key = context.credential?.type === "api_key" ? context.credential.key : undefined;
-        const apiKey = key || process.env[route.apiKeyEnv];
+        const apiKey = key || credentialEnvNames(route).map((name) => process.env[name]).find(Boolean);
         if (!apiKey) return fallback;
         try {
           const ids = await fetchModelIDs(baseUrl, apiKey, context.signal);
@@ -64,7 +66,7 @@ export default function orvix(pi: ExtensionAPI) {
             managed.clear();
             for (const id of ids) if (id.startsWith(MODEL_PREFIX)) managed.add(localID(id));
           }
-          return ids.map(toModelConfig);
+          return ids.map((id) => toModelConfig(id, route.id));
         } catch {
           return fallback;
         }
